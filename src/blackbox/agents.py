@@ -12,6 +12,15 @@ from .models import (
 )
 
 
+def _safe_id(raw_id: str, label: str = "id") -> str:
+    if not isinstance(raw_id, str):
+        raise ValueError(f"{label} must be a string")
+    cleaned = raw_id.strip()
+    if not cleaned or cleaned in (".", ".."):
+        raise ValueError(f"invalid {label}: {raw_id!r}")
+    return quote(cleaned, safe="")
+
+
 class Agents:
     BASE_URL = "https://enterprise.blackbox.ai/v1"
     CLOUD_URL = "https://cloud.blackbox.ai"
@@ -113,7 +122,10 @@ class Agents:
             headers=self._headers(json=False) if self._api_key else {},
         )
         resp.raise_for_status()
-        data = resp.json()
+        try:
+            data = resp.json()
+        except ValueError:
+            return []
         if isinstance(data, list):
             agents = data
         elif isinstance(data, dict) and isinstance(data.get("data"), list):
@@ -123,7 +135,7 @@ class Agents:
         return [self._parse_agent(a) for a in agents if isinstance(a, dict)]
 
     def get(self, agent_id: str) -> AgentInfo:
-        safe_id = quote(str(agent_id), safe="")
+        safe_id = _safe_id(agent_id, "agent_id")
         resp = self._client.get(
             f"{self.BASE_URL}/agents/{safe_id}",
             headers=self._headers(json=False) if self._api_key else {},
@@ -132,7 +144,7 @@ class Agents:
         return self._parse_agent(resp.json())
 
     def delete(self, agent_id: str) -> dict[str, Any]:
-        safe_id = quote(str(agent_id), safe="")
+        safe_id = _safe_id(agent_id, "agent_id")
         resp = self._client.delete(
             f"{self.BASE_URL}/agents/{safe_id}",
             headers=self._headers(json=False) if self._api_key else {},
@@ -147,7 +159,7 @@ class Agents:
             return {}
 
     def execute(self, agent_id: str, prompt: str) -> AgentExecution:
-        safe_id = quote(str(agent_id), safe="")
+        safe_id = _safe_id(agent_id, "agent_id")
         body = {"input": prompt}
         resp = self._client.post(
             f"{self.BASE_URL}/agents/{safe_id}/execute",
@@ -224,7 +236,7 @@ class Agents:
         return self._parse_task(resp.json(), default_prompt=prompt, repo_url=repo_url, selected_branch=selected_branch)
 
     def get_task(self, task_id: str) -> MultiAgentTask:
-        safe_id = quote(str(task_id), safe="")
+        safe_id = _safe_id(task_id, "task_id")
         resp = self._client.get(
             f"{self.CLOUD_URL}/api/tasks/{safe_id}",
             headers=self._headers(json=False) if self._api_key else {},

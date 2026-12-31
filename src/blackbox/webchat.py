@@ -165,15 +165,13 @@ class WebChat:
         result = WebChatResponse()
         content_parts: list[str] = []
         raw_lines = text.splitlines()
-        is_sse = any(
-            l.lstrip().startswith(("data:", "event:", "id:", "retry:", ":"))
-            for l in raw_lines
-        )
+        data_lines = sum(1 for l in raw_lines if l.startswith("data:"))
+        is_sse = data_lines > 0
         if not is_sse:
             result.content = text
             return result
         for raw_line in raw_lines:
-            line = raw_line.strip()
+            line = raw_line.rstrip("\r\n")
             if not line or line.startswith(":") or line.startswith("event:") or line.startswith("id:") or line.startswith("retry:"):
                 continue
             if line.startswith("data:"):
@@ -294,9 +292,9 @@ class WebChat:
             resp.raise_for_status()
             for raw_line in resp.iter_lines():
                 if isinstance(raw_line, bytes):
-                    line = raw_line.decode("utf-8", errors="replace").strip()
+                    line = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
                 else:
-                    line = str(raw_line).strip()
+                    line = str(raw_line).rstrip("\r\n")
                 if not line or line.startswith(":") or line.startswith("event:") or line.startswith("id:") or line.startswith("retry:"):
                     continue
                 if line.startswith("data:"):
@@ -366,6 +364,7 @@ class WebChat:
             timeout=timeout,
             proxy=proxy,
         )
+        instance._owns_session = True
         instance._result = result
         return instance
 

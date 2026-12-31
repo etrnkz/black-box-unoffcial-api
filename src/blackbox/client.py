@@ -1,3 +1,4 @@
+import math
 from typing import Any, Optional
 
 import httpx
@@ -83,9 +84,16 @@ class BlackBoxClient:
 
     def login(self, email: str, password: str) -> dict[str, Any]:
         result = _login(email=email, password=password, timeout=self._timeout, proxy=self._proxy)
+        old_session = self._web_session
         self._web_session = result["session"]
+        self._cookie_header = None
         self._user_email = result.get("user_email")
         self._user_id = result.get("user_id")
+        if old_session is not None and old_session is not self._web_session:
+            try:
+                old_session.close()
+            except Exception:
+                pass
         return result
 
     def login_with_token(self, token: str, email: str) -> dict[str, Any]:
@@ -129,16 +137,21 @@ class BlackBoxClient:
             if not isinstance(m, dict):
                 continue
             pricing = m.get("pricing")
+            p_obj = None
+            if isinstance(pricing, dict):
+                p_in = pricing.get("input")
+                p_out = pricing.get("output")
+                ctx = m.get("context_length")
+                in_val = p_in if isinstance(p_in, (int, float)) and not isinstance(p_in, bool) and math.isfinite(p_in) else 0
+                out_val = p_out if isinstance(p_out, (int, float)) and not isinstance(p_out, bool) and math.isfinite(p_out) else 0
+                ctx_val = ctx if isinstance(ctx, int) and not isinstance(ctx, bool) else 0
+                p_obj = ModelPricing(input_cost_per_1k=in_val, output_cost_per_1k=out_val, context_length=ctx_val)
             models.append(
                 ModelInfo(
                     id=m.get("id", ""),
                     name=m.get("id", ""),
                     provider=m.get("provider"),
-                    pricing=ModelPricing(
-                        input_cost_per_1k=pricing.get("input") if isinstance(pricing.get("input"), (int, float)) and not isinstance(pricing.get("input"), bool) else 0,
-                        output_cost_per_1k=pricing.get("output") if isinstance(pricing.get("output"), (int, float)) and not isinstance(pricing.get("output"), bool) else 0,
-                        context_length=m.get("context_length") if isinstance(m.get("context_length"), int) and not isinstance(m.get("context_length"), bool) else 0,
-                    ) if isinstance(pricing, dict) else None,
+                    pricing=p_obj,
                     raw=m,
                 )
             )

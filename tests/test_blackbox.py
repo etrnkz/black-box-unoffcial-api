@@ -211,3 +211,74 @@ def test_round2_proxy_timeout_sse_clean_and_dict_parts(monkeypatch):
     with pytest.raises(ValueError, match="positive integer"):
         cli_mod._check_max_tokens(0)
 
+
+def test_round3_ownership_dot_ids_sse_trailing_space_and_bidi(monkeypatch):
+    from contextlib import contextmanager
+    from unittest.mock import patch
+
+    # WebChat.login owns and closes its session
+    mock_sess = MagicMock()
+    with patch.object(webchat_mod, "_login", return_value={"session": mock_sess, "user_email": "u@x", "user_id": "1"}):
+        with webchat_mod.WebChat.login("u@x", "pw") as wc:
+            assert wc._owns_session is True
+    mock_sess.close.assert_called_once()
+
+    # BlackBoxClient.login closes old session and clears stale cookie_header
+    old_sess, new_sess = MagicMock(), MagicMock()
+    cli = client_mod.BlackBoxClient(cookie_header="old=1", web_session=old_sess)
+    with patch.object(client_mod, "_login", return_value={"session": new_sess, "cookie_header": "new=2", "user_email": "u@x", "user_id": "1"}):
+        cli.login("u@x", "pw")
+    old_sess.close.assert_called_once()
+    assert cli._cookie_header is None
+    cli.close()
+
+    # Agents rejects dot-segment IDs
+    ag = agents_mod.Agents(MagicMock(), api_key="k")
+    for bad_id in (".", "..", "  ", ""):
+        with pytest.raises(ValueError):
+            ag.get(bad_id)
+
+    # SSE preserves trailing spaces and does not misclassify plain text with "id:"
+    stream_resp = MagicMock()
+    stream_resp.raise_for_status.return_value = None
+    stream_resp.iter_lines.return_value = [b"data: hello ", b"data: world", b"data:  ", b"data: [DONE]"]
+
+    @contextmanager
+    def fake_stream(*a, **k):
+        yield stream_resp
+
+    http = MagicMock()
+    http.stream.side_effect = fake_stream
+    ch = chat_mod.Chat(http, api_key="k")
+    assert list(ch.complete_stream([{"role": "user", "content": "hi"}])) == ["hello ", "world", " "]
+
+    wc = webchat_mod.WebChat(session=MagicMock())
+    plain = "Summary:\nid: 42\nnext line\n    indented"
+    assert wc._parse_sse(plain).content == plain
+
+    # get_models rejects NaN/inf pricing
+    http.get.return_value = _resp({"data": [{"id": "m1", "pricing": {"input": float("nan"), "output": float("inf")}, "context_length": 100}]})
+    cli2 = client_mod.BlackBoxClient(api_key="k")
+    cli2._http = http
+    models = cli2.get_models()
+    assert models[0].pricing.input_cost_per_1k == 0
+    assert models[0].pricing.output_cost_per_1k == 0
+
+    # login validates types/surrogates and accepts __Secure- cookie
+    ms = MagicMock()
+    ms.get.return_value = _resp({}, status=200, text="<html></html>")
+    ms.post.return_value = _resp({}, status=200)
+    ms.cookies.get_dict.return_value = {"__Secure-next-auth.session-token": "sec-tok"}
+    with pytest.raises(login_mod.LoginError):
+        login_mod.login(None, "pw", existing_session=ms)  # type: ignore[arg-type]
+    with pytest.raises(login_mod.LoginError):
+        login_mod.login("a@b.com", "\ud800", existing_session=ms)
+    res = login_mod.login("a@b.com", "pw", existing_session=ms)
+    assert res["session_token"] == "sec-tok"
+
+    # CLI strips bidi overrides; Chat handles string in content list and messages=[]
+    assert "\u202e" not in cli_mod._clean("user\u202eadmin")
+    assert ch._serialize_messages([ChatMessage(role="user", content=["plain-str"])])[0]["content"][0]["text"] == "plain-str"
+    assert ch._build_body(messages=[]) == {"messages": []}
+
+

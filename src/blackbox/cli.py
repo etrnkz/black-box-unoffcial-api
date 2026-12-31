@@ -17,7 +17,7 @@ _ANSI_RE = re.compile(
 )
 
 
-_BAD_C0_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0d\x0e-\x1f\x7f-\x9f]")
+_BAD_C0_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0d\x0e-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
 
 
 def _clean(value: object) -> str:
@@ -42,9 +42,10 @@ def cmd_login(args):
             print(f"User email: {_clean(result.get('user_email') or 'N/A')}")
             print(f"User ID: {_clean(result.get('user_id') or 'N/A')}")
             print(f"Cookies captured: {len(result.get('cookies') or {})}")
-            print("Pass --show-cookies with 'login' to print the raw Cookie header.")
             if getattr(args, "show_cookies", False):
                 print(_clean(result.get("cookie_header", "")))
+            else:
+                print("Pass --show-cookies with 'login' to print the raw Cookie header.")
         finally:
             result["session"].close()
     except LoginError as e:

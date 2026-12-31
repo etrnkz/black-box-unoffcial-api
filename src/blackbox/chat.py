@@ -57,7 +57,7 @@ class Chat:
                             if getattr(p, "detail", None):
                                 img_obj["detail"] = p.detail
                             parts_out.append({"type": "image_url", "image_url": img_obj})
-                        else:
+                        elif hasattr(p, "filename") and hasattr(p, "file_data"):
                             parts_out.append({
                                 "type": "file",
                                 "file": {
@@ -65,6 +65,8 @@ class Chat:
                                     "file_data": p.file_data,
                                 },
                             })
+                        else:
+                            parts_out.append({"type": "text", "text": str(p)})
                     d["content"] = parts_out
                 else:
                     d["content"] = m.content
@@ -276,7 +278,7 @@ class Chat:
             resp.raise_for_status()
             for raw_line in resp.iter_lines():
                 line = raw_line.decode("utf-8", errors="replace") if isinstance(raw_line, bytes) else str(raw_line)
-                line = line.strip()
+                line = line.rstrip("\r\n")
                 if line.startswith("data:"):
                     payload = line[5:]
                     if payload.startswith(" "):
@@ -360,7 +362,7 @@ class Chat:
     ) -> dict[str, Any]:
         body: dict[str, Any] = {}
 
-        if messages:
+        if messages is not None:
             body["messages"] = self._serialize_messages(messages)
         if prompt:
             body["prompt"] = prompt

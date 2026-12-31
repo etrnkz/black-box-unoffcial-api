@@ -78,6 +78,10 @@ class Auth:
     def is_authenticated(self) -> bool:
         try:
             session = self.get_session()
-            return bool(session.get("user"))
+            authed = bool(session.get("user"))
+            if not authed:
+                self._session_token = None
+            return authed
         except Exception:
+            self._session_token = None
             return False

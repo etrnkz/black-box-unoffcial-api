@@ -11,8 +11,12 @@ class LoginError(Exception):
 
 
 def _escape_form_value(value: str, boundary: str) -> str:
+    if not isinstance(value, str):
+        raise LoginError("Email and password must be strings")
     if "\r" in value or "\n" in value or "\x00" in value:
         raise LoginError("Email and password must not contain CR/LF/NUL characters")
+    if any(0xD800 <= ord(ch) <= 0xDFFF for ch in value):
+        raise LoginError("Email and password must not contain lone surrogates")
     if boundary in value:
         raise LoginError("Input conflicts with multipart boundary")
     return value
@@ -77,7 +81,11 @@ def login(
             raise LoginError(f"Login failed: HTTP {login_resp.status_code}")
 
         session_cookies = {k: v for k, v in session.cookies.get_dict().items()}
-        session_token = session_cookies.get("next-auth.session-token")
+        session_token = (
+            session_cookies.get("next-auth.session-token")
+            or session_cookies.get("__Secure-next-auth.session-token")
+            or session_cookies.get("__Secure-authjs.session-token")
+        )
         if not session_token:
             raise LoginError("No session token in response")
 
