@@ -96,8 +96,10 @@ class BlackBoxClient:
         return self.auth.verify_email(email, code)
 
     def get_session(self) -> SessionInfo:
-        data = self.auth.get_session()
-        user = data.get("user", {})
+        raw = self.auth.get_session()
+        data = raw if isinstance(raw, dict) else {}
+        raw_user = data.get("user")
+        user = raw_user if isinstance(raw_user, dict) else {}
         return SessionInfo(
             user_id=user.get("id"),
             email=user.get("email"),
@@ -115,21 +117,30 @@ class BlackBoxClient:
             headers={"authorization": f"Bearer {self.api_key}"} if self.api_key else {},
         )
         resp.raise_for_status()
-        data = resp.json()
-        return [
-            ModelInfo(
-                id=m.get("id", ""),
-                name=m.get("id", ""),
-                provider=m.get("provider"),
-                pricing=ModelPricing(
-                    input_cost_per_1k=m.get("pricing", {}).get("input", 0),
-                    output_cost_per_1k=m.get("pricing", {}).get("output", 0),
-                    context_length=m.get("context_length", 0),
-                ) if m.get("pricing") else None,
-                raw=m,
+        raw = resp.json()
+        data = raw if isinstance(raw, dict) else {}
+        items = data.get("data")
+        if not isinstance(items, list):
+            return []
+        models: list[ModelInfo] = []
+        for m in items:
+            if not isinstance(m, dict):
+                continue
+            pricing = m.get("pricing")
+            models.append(
+                ModelInfo(
+                    id=m.get("id", ""),
+                    name=m.get("id", ""),
+                    provider=m.get("provider"),
+                    pricing=ModelPricing(
+                        input_cost_per_1k=pricing.get("input", 0),
+                        output_cost_per_1k=pricing.get("output", 0),
+                        context_length=m.get("context_length", 0),
+                    ) if isinstance(pricing, dict) else None,
+                    raw=m,
+                )
             )
-            for m in data.get("data", [])
-        ]
+        return models
 
     # --- Chat Completions ---
 
@@ -329,11 +340,13 @@ class BlackBoxClient:
     # --- Web Chat (app.blackbox.ai/api/chat) ---
 
     def _webchat_kwargs(self) -> dict:
-        kwargs = {
+        kwargs: dict[str, Any] = {
             "validated": self._validated,
             "user_email": self._user_email,
             "user_id": self._user_id,
         }
+        if self._cookie_header:
+            kwargs["cookie_header"] = self._cookie_header
         if self._web_session:
             kwargs["session"] = self._web_session
         return kwargs
@@ -406,6 +419,12 @@ class BlackBoxClient:
 
     def close(self):
         self._http.close()
+        if self._web_session is not None:
+            try:
+                self._web_session.close()
+            except Exception:
+                pass
+            self._web_session = None
 
     def __enter__(self):
         return self

@@ -23,8 +23,10 @@ class Auth:
     def get_csrf(self) -> str:
         resp = self._client.get(f"{self.BUILDER_URL}/api/auth/csrf")
         resp.raise_for_status()
-        data = resp.json()
-        self._csrf_token = data.get("csrfToken", "")
+        raw = resp.json()
+        data = raw if isinstance(raw, dict) else {}
+        csrf = data.get("csrfToken")
+        self._csrf_token = csrf if isinstance(csrf, str) else ""
         return self._csrf_token
 
     def login_with_token(self, token: str, email: str, redirect: bool = False) -> dict:
@@ -46,10 +48,12 @@ class Auth:
     def get_session(self) -> dict:
         resp = self._client.get(f"{self.APP_URL}/api/auth/session")
         resp.raise_for_status()
-        data = resp.json()
-        if data and data.get("sessionToken"):
-            self._session_token = data["sessionToken"]
-        return data or {}
+        raw = resp.json()
+        data = raw if isinstance(raw, dict) else {}
+        tok = data.get("sessionToken")
+        if isinstance(tok, str) and tok:
+            self._session_token = tok
+        return data
 
     def send_verification(self, email: str) -> dict:
         resp = self._client.post(
@@ -69,10 +73,8 @@ class Auth:
         return resp.json()
 
     def is_authenticated(self) -> bool:
-        if not self._session_token:
-            try:
-                session = self.get_session()
-                return bool(session.get("user"))
-            except Exception:
-                return False
-        return True
+        try:
+            session = self.get_session()
+            return bool(session.get("user"))
+        except Exception:
+            return False

@@ -10,7 +10,7 @@
   - **Enterprise Gateway**: Full OpenAI-compatible chat completions (`https://enterprise.blackbox.ai/v1`).
   - **Web Session Client**: Browser cookie-based session automation.
 - **Streaming & Multi-Model**: Full SSE streaming response parsing across code, chat, reasoning, and image generation modes.
-- **Developer CLI**: Terminal commands for chatting, search, code synthesis, and session inspection.
+- **Developer CLI**: Terminal commands for chatting, web search, code/image/video generation, file chat, reasoning, and login.
 
 ---
 
@@ -36,8 +36,8 @@ from blackbox import BlackBoxClient
 
 client = BlackBoxClient(api_key="your-blackbox-api-key")
 
-# Standard chat completion
-completion = client.chat.complete([
+# Standard chat completion (accepts ChatMessage or dict)
+completion = client.chat_complete([
     {"role": "user", "content": "Write an async HTTP server in Rust using Tokio and Axum"}
 ], model="blackboxai/anthropic/claude-sonnet-4.5")
 
@@ -73,17 +73,15 @@ print(code_res.content)
 ## CLI Reference
 
 ```bash
-# Chat using session cookies
+# Global flags (--cookie, --validated, --model) go before the subcommand:
+blackbox login --email you@example.com
 blackbox --cookie "sessionId=..." chat "Write a binary search algorithm in Go"
-
-# Deep web search
 blackbox --cookie "sessionId=..." search "What is eBPF and how does it work?" --deep
-
-# Code synthesis
 blackbox --cookie "sessionId=..." code "LRU cache implementation" --language python
-
-# Reasoning mode
 blackbox --cookie "sessionId=..." reason "Solve this logic riddle"
+blackbox --cookie "sessionId=..." image "Minimalist terminal icon"
+blackbox --cookie "sessionId=..." video "Ocean waves at dusk"
+blackbox --cookie "sessionId=..." file path/to/file.py "Review this code"
 ```
 
 ---

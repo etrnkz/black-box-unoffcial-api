@@ -1,4 +1,3 @@
-import re
 import uuid
 from typing import Optional
 
@@ -11,109 +10,107 @@ class LoginError(Exception):
     pass
 
 
+def _escape_form_value(value: str, boundary: str) -> str:
+    if "\r" in value or "\n" in value or "\x00" in value:
+        raise LoginError("Email and password must not contain CR/LF/NUL characters")
+    if boundary in value:
+        raise LoginError("Input conflicts with multipart boundary")
+    return value
+
+
 def login(
     email: str,
     password: str,
     existing_session: Optional[Session] = None,
+    timeout: float = 30.0,
+    proxy: Optional[str] = None,
 ) -> dict:
-    session = existing_session or Session(impersonate="chrome142")
+    owns_session = existing_session is None
+    if existing_session is not None:
+        session = existing_session
+    else:
+        proxies = {"http": proxy, "https": proxy} if proxy else None
+        session = Session(impersonate="chrome142", timeout=timeout, proxies=proxies)
 
-    resp = session.get(
-        "https://app.blackbox.ai/login",
-        headers={
-            "accept": "text/html,application/xhtml+xml",
-        },
-    )
-    resp.raise_for_status()
+    try:
+        resp = session.get(
+            "https://app.blackbox.ai/login",
+            headers={"accept": "text/html,application/xhtml+xml"},
+            timeout=timeout,
+        )
+        resp.raise_for_status()
 
-    action_hash = _find_action_hash(session)
+        boundary = "----WebKitFormBoundary" + uuid.uuid4().hex
+        safe_email = _escape_form_value(email, boundary)
+        safe_password = _escape_form_value(password, boundary)
+        body = (
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="1_email"\r\n\r\n'
+            f"{safe_email}\r\n"
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="1_password"\r\n\r\n'
+            f"{safe_password}\r\n"
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="0"\r\n\r\n'
+            f'["$undefined","$K1"]\r\n'
+            f"--{boundary}--\r\n"
+        ).encode("utf-8")
 
-    boundary = "----WebKitFormBoundary" + uuid.uuid4().hex[:16]
-    body = (
-        f'--{boundary}\r\n'
-        f'Content-Disposition: form-data; name="1_email"\r\n\r\n'
-        f'{email}\r\n'
-        f'--{boundary}\r\n'
-        f'Content-Disposition: form-data; name="1_password"\r\n\r\n'
-        f'{password}\r\n'
-        f'--{boundary}\r\n'
-        f'Content-Disposition: form-data; name="0"\r\n\r\n'
-        f'["$undefined","$K1"]\r\n'
-        f'--{boundary}--\r\n'
-    ).encode()
+        login_resp = session.post(
+            "https://app.blackbox.ai/login",
+            data=body,
+            timeout=timeout,
+            headers={
+                "accept": "text/x-component",
+                "content-type": f"multipart/form-data; boundary={boundary}",
+                "next-action": LOGIN_ACTION_HASH,
+                "next-router-state-tree": (
+                    '["",{"children":["login",{"children":["__PAGE__",{}]}]},null,null,true]'
+                ),
+                "next-url": "/login",
+                "origin": "https://app.blackbox.ai",
+                "referer": "https://app.blackbox.ai/login",
+            },
+        )
 
-    login_resp = session.post(
-        "https://app.blackbox.ai/login",
-        data=body,
-        headers={
-            "accept": "text/x-component",
-            "content-type": f"multipart/form-data; boundary={boundary}",
-            "next-action": action_hash,
-            "next-router-state-tree": (
-                '["",{"children":["login",{"children":["__PAGE__",{}]}]},null,null,true]'
-            ),
-            "next-url": "/login",
-            "origin": "https://app.blackbox.ai",
-            "referer": "https://app.blackbox.ai/login",
-        },
-    )
+        if login_resp.status_code != 200:
+            raise LoginError(f"Login failed: HTTP {login_resp.status_code}")
 
-    if login_resp.status_code != 200:
-        raise LoginError(f"Login failed: HTTP {login_resp.status_code}")
+        session_cookies = {k: v for k, v in session.cookies.get_dict().items()}
+        session_token = session_cookies.get("next-auth.session-token")
+        if not session_token:
+            raise LoginError("No session token in response")
 
-    session_cookies = {k: v for k, v in session.cookies.get_dict().items()}
-    session_token = session_cookies.get("next-auth.session-token")
-    if not session_token:
-        raise LoginError("No session token in response")
+        cookie_hdr = "; ".join(f"{k}={v}" for k, v in session_cookies.items())
+        user_info = _get_user_info(session, timeout=timeout)
 
-    cookie_hdr = "; ".join(f"{k}={v}" for k, v in session_cookies.items())
-
-    user_info = _get_user_info(session)
-
-    return {
-        "session": session,
-        "cookie_header": cookie_hdr,
-        "session_token": session_token,
-        "cookies": session_cookies,
-        "user_email": user_info.get("email"),
-        "user_id": user_info.get("id"),
-    }
-
-
-def _find_action_hash(session: Session) -> str:
-    resp = session.get(
-        "https://app.blackbox.ai/login",
-        headers={
-            "accept": "text/html,application/xhtml+xml",
-        },
-    )
-
-    js_urls = re.findall(r'src="([^"]*\.js[^"]*)"', resp.text)
-    for url in js_urls:
-        if not url.startswith("http"):
-            url = "https://app.blackbox.ai" + url
-        try:
-            js_resp = session.get(
-                url,
-                headers={
-                    "accept": "*/*",
-                },
-            )
-            if LOGIN_ACTION_HASH in js_resp.text:
-                return LOGIN_ACTION_HASH
-        except Exception:
-            continue
-
-    return LOGIN_ACTION_HASH
+        return {
+            "session": session,
+            "cookie_header": cookie_hdr,
+            "session_token": session_token,
+            "cookies": session_cookies,
+            "user_email": user_info.get("email"),
+            "user_id": user_info.get("id"),
+        }
+    except Exception:
+        if owns_session:
+            try:
+                session.close()
+            except Exception:
+                pass
+        raise
 
 
-def _get_user_info(session: Session) -> dict:
+def _get_user_info(session: Session, timeout: float = 30.0) -> dict:
     resp = session.get(
         "https://app.blackbox.ai/api/auth/session",
         headers={"accept": "application/json"},
+        timeout=timeout,
     )
     if resp.status_code == 200:
-        data = resp.json()
-        user = data.get("user", {}) if data else {}
+        raw = resp.json()
+        data = raw if isinstance(raw, dict) else {}
+        raw_user = data.get("user")
+        user = raw_user if isinstance(raw_user, dict) else {}
         return {"email": user.get("email"), "id": user.get("id")}
     return {}

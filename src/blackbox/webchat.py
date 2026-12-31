@@ -28,9 +28,17 @@ class WebChat:
         validated: Optional[str] = None,
         user_email: Optional[str] = None,
         user_id: Optional[str] = None,
+        timeout: float = 30.0,
+        proxy: Optional[str] = None,
     ):
-        self._session = session or CurlSession(impersonate="chrome142")
-        if cookie_header and not session:
+        self._owns_session = session is None
+        self._timeout = timeout
+        if session is not None:
+            self._session = session
+        else:
+            proxies = {"http": proxy, "https": proxy} if proxy else None
+            self._session = CurlSession(impersonate="chrome142", timeout=timeout, proxies=proxies)
+        if cookie_header:
             self.set_cookie_header(cookie_header)
         self._validated = validated or str(uuid.uuid4())
         self._user_email = user_email
@@ -84,7 +92,7 @@ class WebChat:
             "userSelectedAgent": agent,
             "validated": self._validated,
             "imageGenerationMode": image,
-            "imageGenMode": "autoMode" if image else "autoMode",
+            "imageGenMode": "autoMode",
             "webSearchModePrompt": search,
             "deepSearchMode": deep_search,
             "promptSelection": "",
@@ -156,30 +164,39 @@ class WebChat:
     def _parse_sse(self, text: str) -> WebChatResponse:
         result = WebChatResponse()
         content_parts: list[str] = []
-        for line in text.splitlines():
-            line = line.strip()
-            if line.startswith("data: "):
-                payload = line[6:]
+        for raw_line in text.splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith(":") or line.startswith("event:") or line.startswith("id:") or line.startswith("retry:"):
+                continue
+            if line.startswith("data:"):
+                payload = line[5:].lstrip(" ")
                 if payload == "[DONE]":
                     continue
                 try:
                     data = json.loads(payload)
                     result.raw = data
                     if isinstance(data, dict):
-                        content_parts.append(data.get("text", data.get("content", "")))
-                        if data.get("id"):
+                        chunk = data.get("text", data.get("content", ""))
+                        if isinstance(chunk, str):
+                            content_parts.append(chunk)
+                        if isinstance(data.get("id"), str) and data["id"]:
                             result.id = data["id"]
-                        if data.get("model"):
+                        if isinstance(data.get("model"), str) and data["model"]:
                             result.model = data["model"]
                         annotations = data.get("annotations", data.get("sources"))
-                        if annotations and isinstance(annotations, list):
+                        if isinstance(annotations, list):
                             for ann in annotations:
-                                source = {
-                                    "url": (ann.get("url_citation") or ann).get("url", ""),
-                                    "title": (ann.get("url_citation") or ann).get("title", ""),
-                                }
-                                if source["url"]:
-                                    result.sources.append(source)
+                                if not isinstance(ann, dict):
+                                    continue
+                                raw_cit = ann.get("url_citation")
+                                cit = raw_cit if isinstance(raw_cit, dict) else ann
+                                url = cit.get("url", "")
+                                title = cit.get("title", "")
+                                if isinstance(url, str) and url:
+                                    result.sources.append({
+                                        "url": url,
+                                        "title": title if isinstance(title, str) else "",
+                                    })
                 except json.JSONDecodeError:
                     content_parts.append(payload)
             else:
@@ -260,14 +277,18 @@ class WebChat:
             f"{self.APP_URL}/api/chat",
             headers=self._chat_headers(),
             json=body,
+            timeout=self._timeout,
         ) as resp:
             resp.raise_for_status()
-            for line in resp.iter_lines():
-                line = line.strip()
-                if not line:
+            for raw_line in resp.iter_lines():
+                if isinstance(raw_line, bytes):
+                    line = raw_line.decode("utf-8", errors="replace").strip()
+                else:
+                    line = str(raw_line).strip()
+                if not line or line.startswith(":") or line.startswith("event:") or line.startswith("id:") or line.startswith("retry:"):
                     continue
-                if line.startswith("data: "):
-                    payload = line[6:]
+                if line.startswith("data:"):
+                    payload = line[5:].lstrip(" ")
                     if payload.strip() == "[DONE]":
                         break
                     yield payload
@@ -348,7 +369,8 @@ class WebChat:
         return self.chat(msg, model=model)
 
     def close(self):
-        self._session.close()
+        if self._owns_session:
+            self._session.close()
 
     def __enter__(self):
         return self

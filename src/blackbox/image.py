@@ -41,21 +41,23 @@ class ImageGen:
             body["response_format"] = response_format
 
         resp = self._client.post(
-            f"{self.BASE_URL}/v1/images/generations",
+            f"{self.BASE_URL}/images/generations",
             headers=self._headers(),
             json=body,
         )
         resp.raise_for_status()
-        data = resp.json()
+        raw = resp.json()
+        data = raw if isinstance(raw, dict) else {}
 
-        raw_items = data.get("data", [])
+        raw_items = data.get("data")
         items = [
             ImageData(
                 url=item.get("url", ""),
                 revised_prompt=item.get("revised_prompt"),
                 b64_json=item.get("b64_json"),
             )
-            for item in raw_items
+            for item in (raw_items if isinstance(raw_items, list) else [])
+            if isinstance(item, dict)
         ]
 
         return ImageGenerationResponse(

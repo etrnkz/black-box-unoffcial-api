@@ -1,0 +1,143 @@
+import sys
+import tempfile
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "src"))
+
+from blackbox import agents as agents_mod
+from blackbox import auth as auth_mod
+from blackbox import chat as chat_mod
+from blackbox import cli as cli_mod
+from blackbox import client as client_mod
+from blackbox import code as code_mod
+from blackbox import credits as credits_mod
+import importlib
+from blackbox import files as files_mod
+from blackbox import image as image_mod
+login_mod = importlib.import_module("blackbox.login")
+from blackbox import webchat as webchat_mod
+from blackbox.models import AgentConfig, ChatMessage
+
+
+def _resp(payload, status=200, text=""):
+    r = MagicMock()
+    r.status_code = status
+    r.text = text
+    r.json.return_value = payload
+    r.raise_for_status.return_value = None
+    return r
+
+
+def test_no_double_v1_and_encoded_ids():
+    http = MagicMock()
+    http.post.return_value = _resp({"id": "a1", "name": "bot"})
+    http.get.return_value = _resp([{"id": "a1"}])
+    http.delete.return_value = _resp({}, text="")
+
+    ag = agents_mod.Agents(http, api_key="k")
+    ag.create(AgentConfig(name="bot"))
+    assert http.post.call_args.args[0] == "https://enterprise.blackbox.ai/v1/agents"
+    ag.get("../evil")
+    assert http.get.call_args.args[0] == "https://enterprise.blackbox.ai/v1/agents/..%2Fevil"
+
+    cg = code_mod.CodeGen(http, api_key="k")
+    http.post.return_value = _resp({"choices": [{"message": {"content": "pass"}}]})
+    assert cg.generate("noop").code == "pass"
+    assert http.post.call_args.args[0] == "https://enterprise.blackbox.ai/v1/chat/completions"
+
+    ig = image_mod.ImageGen(http, api_key="k")
+    http.post.return_value = _resp({"created": 1, "data": [{"url": "https://x/y.png"}]})
+    assert ig.generate("cat").data[0].url == "https://x/y.png"
+    assert http.post.call_args.args[0] == "https://enterprise.blackbox.ai/v1/images/generations"
+
+
+def test_malformed_json_and_dict_messages():
+    http = MagicMock()
+    c = chat_mod.Chat(http, api_key="k")
+    serialized = c._serialize_messages([{"role": "user", "content": "hi"}, ChatMessage(role="assistant", content="yo")])
+    assert serialized[0]["role"] == "user"
+    assert serialized[1]["role"] == "assistant"
+
+    assert c._parse_response([]).choices == []
+    assert c._parse_response({"choices": None}).choices == []
+    comp = c._parse_response({
+        "choices": [{
+            "message": {
+                "content": "ok",
+                "tool_calls": [{"id": "1", "function": None}],
+                "annotations": [{"url_citation": {"title": "no-url"}}, {"url_citation": {"url": "https://a", "extra": 1}}],
+            },
+            "error": "bad-string",
+        }],
+        "usage": {"prompt_tokens": 1, "completion_tokens_details": {"extra": 2}},
+    })
+    assert comp.choices[0].message.tool_calls[0].function.name == ""
+    assert comp.choices[0].error is None
+
+    # Credits with None / list
+    http.get.return_value = _resp({"total": None, "used": 2})
+    cr = credits_mod.Credits(http).get()
+    assert cr.total == 0 and cr.used == 2 and cr.remaining == -2
+    http.get.return_value = _resp([])
+    assert credits_mod.Credits(http).get().total == 0
+
+    # Auth null csrf / is_authenticated not permanently cached
+    a = auth_mod.Auth(http)
+    http.get.return_value = _resp(None)
+    assert a.get_csrf() == ""
+    a._session_token = "old"
+    assert a.is_authenticated() is False
+
+
+def test_client_webchat_session_ownership_and_cookie_forwarding():
+    mock_sess = MagicMock()
+    cli = client_mod.BlackBoxClient(cookie_header="sid=1", web_session=mock_sess)
+    assert cli._webchat_kwargs()["cookie_header"] == "sid=1"
+
+    wc = webchat_mod.WebChat(session=mock_sess, cookie_header="sid=1")
+    mock_sess.cookies.set.assert_called()
+    wc.close()
+    mock_sess.close.assert_not_called()
+
+    cli.close()
+    mock_sess.close.assert_called_once()
+
+
+def test_webchat_sse_and_bytes_stream():
+    wc = webchat_mod.WebChat(session=MagicMock())
+    sse = '\n'.join([
+        "event: ping",
+        ": comment",
+        'data:{"text": "hi"}',
+        'data: {"text": null}',
+        'data: {"content": 123}',
+        'data: {"annotations": [null, "bad", {"url_citation": "bad"}, {"url_citation": {"url": "https://ok", "title": "T"}}]}',
+        "data: [DONE]",
+    ])
+    res = wc._parse_sse(sse)
+    assert res.content == "hi"
+    assert res.sources == [{"url": "https://ok", "title": "T"}]
+
+
+def test_files_guards():
+    with tempfile.TemporaryDirectory() as tmp:
+        with pytest.raises(ValueError, match="regular file"):
+            files_mod.read_file(tmp)
+        big = Path(tmp) / "big.txt"
+        big.write_bytes(b"x" * 20)
+        with pytest.raises(ValueError, match="maximum allowed size"):
+            files_mod.read_file(str(big), max_bytes=10)
+
+
+def test_login_crlf_and_session_cleanup():
+    mock_sess = MagicMock()
+    mock_sess.get.return_value = _resp({}, status=200, text="<html></html>")
+    with pytest.raises(login_mod.LoginError, match="CR/LF/NUL"):
+        login_mod.login("a@b.com\r\n--evil", "pw", existing_session=mock_sess)
+
+    # New session closed on failure
+    assert cli_mod._clean("ok\x1b[31m!") == "ok!"

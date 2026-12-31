@@ -1,4 +1,5 @@
 from typing import Any, Optional
+from urllib.parse import quote
 
 import httpx
 
@@ -27,17 +28,65 @@ class Agents:
             h["authorization"] = f"Bearer {self._api_key}"
         return h
 
-    def _parse_agent(self, data: dict[str, Any]) -> AgentInfo:
+    def _parse_agent(self, data: Any) -> AgentInfo:
+        d = data if isinstance(data, dict) else {}
         return AgentInfo(
-            id=data.get("id", ""),
-            name=data.get("name", ""),
-            description=data.get("description"),
-            model=data.get("model"),
-            status=data.get("status"),
-            raw=data,
+            id=d.get("id", ""),
+            name=d.get("name", ""),
+            description=d.get("description"),
+            model=d.get("model"),
+            status=d.get("status"),
+            raw=d,
         )
 
-    # --- Single Agent API (api.blackbox.ai/v1/agents/*) ---
+    def _parse_task(self, data: Any, default_prompt: str = "", repo_url: Optional[str] = None, selected_branch: Optional[str] = None) -> MultiAgentTask:
+        d = data if isinstance(data, dict) else {}
+        raw_task = d.get("task")
+        task = raw_task if isinstance(raw_task, dict) else d
+        prompt_val = default_prompt or (task.get("prompt", "") if isinstance(task.get("prompt"), str) else "")
+
+        executions = None
+        raw_execs = task.get("agentExecutions")
+        if isinstance(raw_execs, list):
+            executions = [
+                AgentExecution(
+                    id=e.get("executionId", ""),
+                    agent_id=e.get("agent", ""),
+                    status=e.get("status", "pending"),
+                    input=prompt_val,
+                    output=(
+                        e.get("result", {}).get("summary")
+                        if isinstance(e.get("result"), dict)
+                        else None
+                    ),
+                    error=e.get("error"),
+                    commits=e.get("commits"),
+                    files_changed=e.get("filesChanged"),
+                )
+                for e in raw_execs
+                if isinstance(e, dict)
+            ]
+
+        raw_sel = task.get("selectedAgents")
+        selected = [
+            AgentTaskConfig(agent=a.get("agent", ""), model=a.get("model", ""))
+            for a in (raw_sel if isinstance(raw_sel, list) else [])
+            if isinstance(a, dict)
+        ]
+
+        return MultiAgentTask(
+            id=task.get("id", ""),
+            prompt=prompt_val,
+            repo_url=repo_url if repo_url is not None else task.get("repoUrl"),
+            selected_branch=selected_branch if selected_branch is not None else task.get("selectedBranch"),
+            status=task.get("status", "pending"),
+            agent_executions=executions,
+            selected_agents=selected,
+            task_url=d.get("taskUrl"),
+            raw=d,
+        )
+
+    # --- Single Agent API (enterprise.blackbox.ai/v1/agents/*) ---
 
     def create(self, config: AgentConfig) -> AgentInfo:
         body: dict[str, Any] = {"name": config.name}
@@ -51,7 +100,7 @@ class Agents:
             body["tools"] = config.tools
 
         resp = self._client.post(
-            f"{self.BASE_URL}/v1/agents",
+            f"{self.BASE_URL}/agents",
             headers=self._headers(),
             json=body,
         )
@@ -60,39 +109,48 @@ class Agents:
 
     def list(self) -> list[AgentInfo]:
         resp = self._client.get(
-            f"{self.BASE_URL}/v1/agents",
+            f"{self.BASE_URL}/agents",
             headers=self._headers() if self._api_key else {},
         )
         resp.raise_for_status()
         data = resp.json()
-        agents = data if isinstance(data, list) else data.get("data", [])
-        return [self._parse_agent(a) for a in agents]
+        if isinstance(data, list):
+            agents = data
+        elif isinstance(data, dict) and isinstance(data.get("data"), list):
+            agents = data["data"]
+        else:
+            agents = []
+        return [self._parse_agent(a) for a in agents if isinstance(a, dict)]
 
     def get(self, agent_id: str) -> AgentInfo:
+        safe_id = quote(str(agent_id), safe="")
         resp = self._client.get(
-            f"{self.BASE_URL}/v1/agents/{agent_id}",
+            f"{self.BASE_URL}/agents/{safe_id}",
             headers=self._headers() if self._api_key else {},
         )
         resp.raise_for_status()
         return self._parse_agent(resp.json())
 
     def delete(self, agent_id: str) -> dict[str, Any]:
+        safe_id = quote(str(agent_id), safe="")
         resp = self._client.delete(
-            f"{self.BASE_URL}/v1/agents/{agent_id}",
+            f"{self.BASE_URL}/agents/{safe_id}",
             headers=self._headers() if self._api_key else {},
         )
         resp.raise_for_status()
         return resp.json() if resp.text else {}
 
     def execute(self, agent_id: str, prompt: str) -> AgentExecution:
+        safe_id = quote(str(agent_id), safe="")
         body = {"input": prompt}
         resp = self._client.post(
-            f"{self.BASE_URL}/v1/agents/{agent_id}/execute",
+            f"{self.BASE_URL}/agents/{safe_id}/execute",
             headers=self._headers(),
             json=body,
         )
         resp.raise_for_status()
-        data = resp.json()
+        raw = resp.json()
+        data = raw if isinstance(raw, dict) else {}
         return AgentExecution(
             id=data.get("id", ""),
             agent_id=agent_id,
@@ -115,12 +173,13 @@ class Agents:
             body["system_prompt"] = system_prompt
 
         resp = self._client.post(
-            f"{self.BASE_URL}/v1/agents/run",
+            f"{self.BASE_URL}/agents/run",
             headers=self._headers(),
             json=body,
         )
         resp.raise_for_status()
-        data = resp.json()
+        raw = resp.json()
+        data = raw if isinstance(raw, dict) else {}
         return AgentExecution(
             id=data.get("id", ""),
             agent_id=data.get("agent_id", ""),
@@ -156,86 +215,13 @@ class Agents:
             json=body,
         )
         resp.raise_for_status()
-        data = resp.json()
-        task = data.get("task", data)
-
-        executions = None
-        raw_execs = task.get("agentExecutions")
-        if raw_execs:
-            executions = [
-                AgentExecution(
-                    id=e.get("executionId", ""),
-                    agent_id=e.get("agent", ""),
-                    status=e.get("status", "pending"),
-                    input=prompt,
-                    output=(
-                        e.get("result", {}).get("summary")
-                        if isinstance(e.get("result"), dict)
-                        else None
-                    ),
-                    error=e.get("error"),
-                    commits=e.get("commits"),
-                    files_changed=e.get("filesChanged"),
-                )
-                for e in raw_execs
-            ]
-
-        return MultiAgentTask(
-            id=task.get("id", ""),
-            prompt=prompt,
-            repo_url=repo_url,
-            selected_branch=selected_branch,
-            status=task.get("status", "pending"),
-            agent_executions=executions,
-            selected_agents=[
-                AgentTaskConfig(agent=a["agent"], model=a["model"])
-                for a in task.get("selectedAgents", [])
-            ],
-            task_url=data.get("taskUrl"),
-            raw=data,
-        )
+        return self._parse_task(resp.json(), default_prompt=prompt, repo_url=repo_url, selected_branch=selected_branch)
 
     def get_task(self, task_id: str) -> MultiAgentTask:
+        safe_id = quote(str(task_id), safe="")
         resp = self._client.get(
-            f"{self.CLOUD_URL}/api/tasks/{task_id}",
+            f"{self.CLOUD_URL}/api/tasks/{safe_id}",
             headers=self._headers() if self._api_key else {},
         )
         resp.raise_for_status()
-        data = resp.json()
-        task = data.get("task", data)
-
-        executions = None
-        raw_execs = task.get("agentExecutions")
-        if raw_execs:
-            executions = [
-                AgentExecution(
-                    id=e.get("executionId", ""),
-                    agent_id=e.get("agent", ""),
-                    status=e.get("status", "pending"),
-                    input=task.get("prompt", ""),
-                    output=(
-                        e.get("result", {}).get("summary")
-                        if isinstance(e.get("result"), dict)
-                        else None
-                    ),
-                    error=e.get("error"),
-                    commits=e.get("commits"),
-                    files_changed=e.get("filesChanged"),
-                )
-                for e in raw_execs
-            ]
-
-        return MultiAgentTask(
-            id=task.get("id", ""),
-            prompt=task.get("prompt", ""),
-            repo_url=task.get("repoUrl"),
-            selected_branch=task.get("selectedBranch"),
-            status=task.get("status", "pending"),
-            agent_executions=executions,
-            selected_agents=[
-                AgentTaskConfig(agent=a["agent"], model=a["model"])
-                for a in task.get("selectedAgents", [])
-            ],
-            task_url=data.get("taskUrl"),
-            raw=data,
-        )
+        return self._parse_task(resp.json())

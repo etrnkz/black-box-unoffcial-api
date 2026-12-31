@@ -39,17 +39,20 @@ class CodeGen:
         }
 
         resp = self._client.post(
-            f"{self.BASE_URL}/v1/chat/completions",
+            f"{self.BASE_URL}/chat/completions",
             headers=self._headers(),
             json=body,
         )
         resp.raise_for_status()
-        data = resp.json()
+        raw = resp.json()
+        data = raw if isinstance(raw, dict) else {}
 
         content = ""
-        choices = data.get("choices", [])
-        if choices:
-            content = choices[0].get("message", {}).get("content", "")
+        choices = data.get("choices")
+        if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+            msg = choices[0].get("message")
+            if isinstance(msg, dict) and isinstance(msg.get("content"), str):
+                content = msg["content"]
 
         return CodeGenerationResponse(
             code=content,

@@ -1,3 +1,4 @@
+from dataclasses import fields
 from typing import Any, Optional
 
 import httpx
@@ -36,9 +37,12 @@ class Chat:
             h["authorization"] = f"Bearer {self._api_key}"
         return h
 
-    def _serialize_messages(self, messages: list[ChatMessage]) -> list[dict[str, Any]]:
+    def _serialize_messages(self, messages: list[ChatMessage | dict[str, Any]]) -> list[dict[str, Any]]:
         result = []
         for m in messages:
+            if isinstance(m, dict):
+                result.append(dict(m))
+                continue
             d: dict[str, Any] = {"role": m.role}
             if m.content is not None:
                 if isinstance(m.content, list):
@@ -85,58 +89,88 @@ class Chat:
             result.append(d)
         return result
 
-    def _parse_choice_message(self, msg: dict[str, Any]) -> ResponseMessage:
+    @staticmethod
+    def _filter_dc(cls: Any, data: Any) -> dict[str, Any]:
+        if not isinstance(data, dict):
+            return {}
+        allowed = {f.name for f in fields(cls)}
+        return {k: v for k, v in data.items() if k in allowed}
+
+    def _parse_choice_message(self, msg: Any) -> ResponseMessage:
+        m = msg if isinstance(msg, dict) else {}
         tool_calls = None
-        raw_tc = msg.get("tool_calls")
-        if raw_tc:
-            tool_calls = [
-                ToolCall(
-                    id=tc.get("id", ""),
-                    type=tc.get("type", "function"),
-                    function=ToolCallFunction(
-                        name=tc.get("function", {}).get("name", ""),
-                        arguments=tc.get("function", {}).get("arguments", ""),
-                    ),
+        raw_tc = m.get("tool_calls")
+        if isinstance(raw_tc, list):
+            tool_calls = []
+            for tc in raw_tc:
+                if not isinstance(tc, dict):
+                    continue
+                fn = tc.get("function")
+                fn_dict = fn if isinstance(fn, dict) else {}
+                tool_calls.append(
+                    ToolCall(
+                        id=tc.get("id", ""),
+                        type=tc.get("type", "function"),
+                        function=ToolCallFunction(
+                            name=fn_dict.get("name", ""),
+                            arguments=fn_dict.get("arguments", ""),
+                        ),
+                    )
                 )
-                for tc in raw_tc
-            ]
 
         annotations = None
-        raw_ann = msg.get("annotations")
-        if raw_ann:
-            annotations = [
-                Annotation(
-                    type=a.get("type", "url_citation"),
-                    url_citation=UrlCitation(**a.get("url_citation", {}))
-                    if a.get("url_citation")
-                    else None,
+        raw_ann = m.get("annotations")
+        if isinstance(raw_ann, list):
+            annotations = []
+            for a in raw_ann:
+                if not isinstance(a, dict):
+                    continue
+                raw_cit = a.get("url_citation")
+                cit_obj = None
+                if isinstance(raw_cit, dict) and "url" in raw_cit:
+                    cit_obj = UrlCitation(**self._filter_dc(UrlCitation, raw_cit))
+                annotations.append(
+                    Annotation(
+                        type=a.get("type", "url_citation"),
+                        url_citation=cit_obj,
+                    )
                 )
-                for a in raw_ann
-            ]
 
         return ResponseMessage(
-            content=msg.get("content"),
-            role=msg.get("role", "assistant"),
+            content=m.get("content"),
+            role=m.get("role", "assistant"),
             tool_calls=tool_calls,
             annotations=annotations,
-            reasoning_details=msg.get("reasoning_details"),
+            reasoning_details=m.get("reasoning_details"),
         )
 
-    def _parse_usage(self, u: Optional[dict[str, Any]]) -> Optional[Usage]:
-        if not u:
+    def _parse_usage(self, u: Any) -> Optional[Usage]:
+        if not isinstance(u, dict):
             return None
         details = u.get("completion_tokens_details")
+        p_details = u.get("prompt_tokens_details")
+        c_details = u.get("cost_details")
         return Usage(
             prompt_tokens=u.get("prompt_tokens", 0),
             completion_tokens=u.get("completion_tokens", 0),
             total_tokens=u.get("total_tokens", 0),
-            completion_tokens_details=CompletionTokensDetails(**details) if details else None,
-            prompt_tokens_details=PromptTokensDetails(**u.get("prompt_tokens_details", {}))
-            if u.get("prompt_tokens_details")
-            else None,
+            completion_tokens_details=(
+                CompletionTokensDetails(**self._filter_dc(CompletionTokensDetails, details))
+                if isinstance(details, dict)
+                else None
+            ),
+            prompt_tokens_details=(
+                PromptTokensDetails(**self._filter_dc(PromptTokensDetails, p_details))
+                if isinstance(p_details, dict)
+                else None
+            ),
             cost=u.get("cost"),
             is_byok=u.get("is_byok"),
-            cost_details=CostDetails(**u.get("cost_details", {})) if u.get("cost_details") else None,
+            cost_details=(
+                CostDetails(**self._filter_dc(CostDetails, c_details))
+                if isinstance(c_details, dict)
+                else None
+            ),
         )
 
     def complete(
@@ -239,9 +273,11 @@ class Chat:
             json=body,
         ) as resp:
             resp.raise_for_status()
-            for line in resp.iter_lines():
-                if line.startswith("data: "):
-                    payload = line[6:]
+            for raw_line in resp.iter_lines():
+                line = raw_line.decode("utf-8", errors="replace") if isinstance(raw_line, bytes) else str(raw_line)
+                line = line.strip()
+                if line.startswith("data:"):
+                    payload = line[5:].lstrip(" ")
                     if payload.strip() == "[DONE]":
                         break
                     yield payload
@@ -438,10 +474,13 @@ class Chat:
 
         return body
 
-    def _parse_response(self, data: dict[str, Any]) -> ChatCompletion:
-        raw_choices = data.get("choices", [])
+    def _parse_response(self, raw_data: Any) -> ChatCompletion:
+        data = raw_data if isinstance(raw_data, dict) else {}
+        raw_choices = data.get("choices")
         choices = []
-        for c in raw_choices:
+        for c in (raw_choices if isinstance(raw_choices, list) else []):
+            if not isinstance(c, dict):
+                continue
             msg_data = None
             delta_data = None
 
@@ -451,7 +490,7 @@ class Chat:
                 delta_data = self._parse_choice_message(c["delta"])
 
             err = c.get("error")
-            error_obj = ErrorResponse(**err) if err else None
+            error_obj = ErrorResponse(**self._filter_dc(ErrorResponse, err)) if isinstance(err, dict) else None
 
             choices.append(
                 Choice(
