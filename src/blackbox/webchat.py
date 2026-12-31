@@ -164,20 +164,32 @@ class WebChat:
     def _parse_sse(self, text: str) -> WebChatResponse:
         result = WebChatResponse()
         content_parts: list[str] = []
-        for raw_line in text.splitlines():
+        raw_lines = text.splitlines()
+        is_sse = any(
+            l.lstrip().startswith(("data:", "event:", "id:", "retry:", ":"))
+            for l in raw_lines
+        )
+        if not is_sse:
+            result.content = text
+            return result
+        for raw_line in raw_lines:
             line = raw_line.strip()
             if not line or line.startswith(":") or line.startswith("event:") or line.startswith("id:") or line.startswith("retry:"):
                 continue
             if line.startswith("data:"):
-                payload = line[5:].lstrip(" ")
+                payload = line[5:]
+                if payload.startswith(" "):
+                    payload = payload[1:]
                 if payload == "[DONE]":
                     continue
                 try:
                     data = json.loads(payload)
                     result.raw = data
                     if isinstance(data, dict):
-                        chunk = data.get("text", data.get("content", ""))
-                        if isinstance(chunk, str):
+                        txt = data.get("text")
+                        cnt = data.get("content")
+                        chunk = txt if isinstance(txt, str) else (cnt if isinstance(cnt, str) else "")
+                        if chunk:
                             content_parts.append(chunk)
                         if isinstance(data.get("id"), str) and data["id"]:
                             result.id = data["id"]
@@ -200,7 +212,7 @@ class WebChat:
                 except json.JSONDecodeError:
                     content_parts.append(payload)
             else:
-                content_parts.append(line)
+                content_parts.append(raw_line)
         result.content = "".join(content_parts)
         return result
 
@@ -288,7 +300,9 @@ class WebChat:
                 if not line or line.startswith(":") or line.startswith("event:") or line.startswith("id:") or line.startswith("retry:"):
                     continue
                 if line.startswith("data:"):
-                    payload = line[5:].lstrip(" ")
+                    payload = line[5:]
+                    if payload.startswith(" "):
+                        payload = payload[1:]
                     if payload.strip() == "[DONE]":
                         break
                     yield payload
@@ -340,13 +354,17 @@ class WebChat:
         email: str,
         password: str,
         validated: str = "",
+        timeout: float = 30.0,
+        proxy: Optional[str] = None,
     ) -> "WebChat":
-        result = _login(email=email, password=password)
+        result = _login(email=email, password=password, timeout=timeout, proxy=proxy)
         instance = cls(
             session=result["session"],
             validated=validated,
             user_email=result.get("user_email"),
             user_id=result.get("user_id"),
+            timeout=timeout,
+            proxy=proxy,
         )
         instance._result = result
         return instance

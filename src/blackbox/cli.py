@@ -17,9 +17,20 @@ _ANSI_RE = re.compile(
 )
 
 
+_BAD_C0_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0d\x0e-\x1f\x7f-\x9f]")
+
+
 def _clean(value: object) -> str:
     text = value if isinstance(value, str) else str(value if value is not None else "")
-    return _ANSI_RE.sub("", text)
+    return _BAD_C0_RE.sub("", _ANSI_RE.sub("", text))
+
+
+def _check_max_tokens(value: int | None) -> int:
+    if value is None:
+        return 1024
+    if value < 1:
+        raise ValueError("--max-tokens must be a positive integer")
+    return value
 
 
 def cmd_login(args):
@@ -33,7 +44,7 @@ def cmd_login(args):
             print(f"Cookies captured: {len(result.get('cookies') or {})}")
             print("Pass --show-cookies with 'login' to print the raw Cookie header.")
             if getattr(args, "show_cookies", False):
-                print(result.get("cookie_header", ""))
+                print(_clean(result.get("cookie_header", "")))
         finally:
             result["session"].close()
     except LoginError as e:
@@ -51,11 +62,12 @@ def _web(args):
 
 
 def cmd_chat(args):
+    max_tokens = _check_max_tokens(args.max_tokens)
     with _web(args) as wc:
         result = wc.chat(
             args.message,
             model=getattr(args, "model", None),
-            max_tokens=args.max_tokens or 1024,
+            max_tokens=max_tokens,
         )
         print(_clean(result.content))
         if result.sources:
@@ -66,7 +78,11 @@ def cmd_chat(args):
 
 def cmd_search(args):
     with _web(args) as wc:
-        result = wc.search(args.query, deep=args.deep)
+        model = getattr(args, "model", None)
+        if model:
+            result = wc.chat(args.query, search=not args.deep, deep_search=args.deep, model=model)
+        else:
+            result = wc.search(args.query, deep=args.deep)
         print(_clean(result.content))
         if result.sources:
             print("\n--- Sources ---")
@@ -76,7 +92,12 @@ def cmd_search(args):
 
 def cmd_code(args):
     with _web(args) as wc:
-        result = wc.generate_code(args.prompt, language=getattr(args, "language", None))
+        model = getattr(args, "model", None)
+        if model:
+            msg = f"Write {args.language} code: {args.prompt}" if getattr(args, "language", None) else args.prompt
+            result = wc.chat(msg, code=True, agent="CodeGenAgent", model=model, max_tokens=2048)
+        else:
+            result = wc.generate_code(args.prompt, language=getattr(args, "language", None))
         print(_clean(result.content))
 
 
@@ -99,8 +120,14 @@ def cmd_filechat(args):
 
 
 def cmd_reason(args):
+    max_tokens = _check_max_tokens(args.max_tokens)
     with _web(args) as wc:
-        result = wc.chat(args.question, reasoning=True, max_tokens=args.max_tokens or 1024)
+        result = wc.chat(
+            args.question,
+            reasoning=True,
+            model=getattr(args, "model", None),
+            max_tokens=max_tokens,
+        )
         print(_clean(result.content))
 
 

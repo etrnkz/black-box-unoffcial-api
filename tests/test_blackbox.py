@@ -141,3 +141,73 @@ def test_login_crlf_and_session_cleanup():
 
     # New session closed on failure
     assert cli_mod._clean("ok\x1b[31m!") == "ok!"
+
+
+def test_round2_proxy_timeout_sse_clean_and_dict_parts(monkeypatch):
+    from contextlib import contextmanager
+    from blackbox.models import ImageContentPart
+
+    cli = client_mod.BlackBoxClient(proxy="http://127.0.0.1:8080", timeout=5.0)
+    kw = cli._webchat_kwargs()
+    assert kw["proxy"] == "http://127.0.0.1:8080"
+    assert kw["timeout"] == 5.0
+    cli.close()
+
+    # SSE strips at most one leading space after 'data:'
+    stream_resp = MagicMock()
+    stream_resp.raise_for_status.return_value = None
+    stream_resp.iter_lines.return_value = [b"data:   indented", b"data: [DONE]"]
+
+    @contextmanager
+    def fake_stream(*a, **k):
+        yield stream_resp
+
+    http = MagicMock()
+    http.stream.side_effect = fake_stream
+    ch = chat_mod.Chat(http, api_key="k")
+    assert list(ch.complete_stream([{"role": "user", "content": "hi"}])) == ["  indented"]
+
+    # WebChat preserves plain-text newlines and falls back from text: null to content
+    wc = webchat_mod.WebChat(session=MagicMock())
+    assert wc._parse_sse('data: {"text": null, "content": "fallback"}').content == "fallback"
+    assert wc._parse_sse("line 1\n    indented line 2\nline 3").content == "line 1\n    indented line 2\nline 3"
+
+    # Dict content parts, tools, tool_choice, and ImageContentPart.detail
+    ser = ch._serialize_messages([
+        ChatMessage(role="user", content=[
+            ImageContentPart(image_url="https://x/y.png", detail="high"),
+            {"type": "text", "text": "hi"},
+        ])
+    ])
+    assert ser[0]["content"][0]["image_url"]["detail"] == "high"
+    assert ser[0]["content"][1]["text"] == "hi"
+    body = ch._build_body(
+        messages=[{"role": "user", "content": "hi"}],
+        tools=[{"type": "function", "function": {"name": "f"}}],
+        tool_choice={"type": "function", "function": {"name": "f"}},
+    )
+    assert body["tools"][0]["type"] == "function"
+    assert body["tool_choice"]["type"] == "function"
+
+    # Non-JSON 200 in login._get_user_info and agents.delete
+    bad_json_resp = _resp(None, status=200, text="<html>waf</html>")
+    bad_json_resp.json.side_effect = ValueError("not json")
+    ms = MagicMock()
+    ms.get.return_value = bad_json_resp
+    assert login_mod._get_user_info(ms) == {}
+    http.delete.return_value = bad_json_resp
+    assert agents_mod.Agents(http, api_key="k").delete("a1") == {}
+
+    # Credits rejects NaN/inf
+    cr = credits_mod._parse_credit({"total": float("nan"), "used": 1, "remaining": float("inf")})
+    assert cr.total == 0 and cr.used == 1 and cr.remaining == -1
+
+    # ToolCall.id null -> ""
+    comp = ch._parse_response({"choices": [{"message": {"tool_calls": [{"id": None, "type": None, "function": {"name": "f", "arguments": "{}"}}]}}]})
+    assert comp.choices[0].message.tool_calls[0].id == ""
+
+    # CLI _clean strips C0 controls and rejects --max-tokens <= 0
+    assert cli_mod._clean("safe\rFAKE\x08\x07") == "safeFAKE"
+    with pytest.raises(ValueError, match="positive integer"):
+        cli_mod._check_max_tokens(0)
+

@@ -43,7 +43,8 @@ class Auth:
             data=data,
         )
         resp.raise_for_status()
-        return resp.json()
+        raw = resp.json()
+        return raw if isinstance(raw, dict) else {}
 
     def get_session(self) -> dict:
         resp = self._client.get(f"{self.APP_URL}/api/auth/session")
@@ -61,7 +62,8 @@ class Auth:
             json={"email": email},
         )
         resp.raise_for_status()
-        return resp.json()
+        raw = resp.json()
+        return raw if isinstance(raw, dict) else {}
 
     def verify_email(self, email: str, code: str, use_builder: bool = False) -> dict:
         base = self.BUILDER_URL if use_builder else self.APP_URL
@@ -70,7 +72,8 @@ class Auth:
             json={"email": email, "code": code},
         )
         resp.raise_for_status()
-        return resp.json()
+        raw = resp.json()
+        return raw if isinstance(raw, dict) else {}
 
     def is_authenticated(self) -> bool:
         try:

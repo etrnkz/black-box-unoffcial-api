@@ -46,27 +46,26 @@ class Chat:
             d: dict[str, Any] = {"role": m.role}
             if m.content is not None:
                 if isinstance(m.content, list):
-                    d["content"] = [
-                        (
-                            {"type": "text", "text": p.text}
-                            if hasattr(p, "text")
-                            else (
-                                {
-                                    "type": "image_url",
-                                    "image_url": {"url": p.image_url},
-                                }
-                                if hasattr(p, "image_url")
-                                else {
-                                    "type": "file",
-                                    "file": {
-                                        "filename": p.filename,
-                                        "file_data": p.file_data,
-                                    },
-                                }
-                            )
-                        )
-                        for p in m.content
-                    ]
+                    parts_out = []
+                    for p in m.content:
+                        if isinstance(p, dict):
+                            parts_out.append(dict(p))
+                        elif hasattr(p, "text"):
+                            parts_out.append({"type": "text", "text": p.text})
+                        elif hasattr(p, "image_url"):
+                            img_obj: dict[str, Any] = {"url": p.image_url}
+                            if getattr(p, "detail", None):
+                                img_obj["detail"] = p.detail
+                            parts_out.append({"type": "image_url", "image_url": img_obj})
+                        else:
+                            parts_out.append({
+                                "type": "file",
+                                "file": {
+                                    "filename": p.filename,
+                                    "file_data": p.file_data,
+                                },
+                            })
+                    d["content"] = parts_out
                 else:
                     d["content"] = m.content
             if m.name:
@@ -107,13 +106,15 @@ class Chat:
                     continue
                 fn = tc.get("function")
                 fn_dict = fn if isinstance(fn, dict) else {}
+                raw_id = tc.get("id")
+                raw_type = tc.get("type")
                 tool_calls.append(
                     ToolCall(
-                        id=tc.get("id", ""),
-                        type=tc.get("type", "function"),
+                        id=raw_id if isinstance(raw_id, str) else "",
+                        type=raw_type if isinstance(raw_type, str) else "function",
                         function=ToolCallFunction(
-                            name=fn_dict.get("name", ""),
-                            arguments=fn_dict.get("arguments", ""),
+                            name=fn_dict.get("name", "") if isinstance(fn_dict.get("name"), str) else "",
+                            arguments=fn_dict.get("arguments", "") if isinstance(fn_dict.get("arguments"), str) else "",
                         ),
                     )
                 )
@@ -277,7 +278,9 @@ class Chat:
                 line = raw_line.decode("utf-8", errors="replace") if isinstance(raw_line, bytes) else str(raw_line)
                 line = line.strip()
                 if line.startswith("data:"):
-                    payload = line[5:].lstrip(" ")
+                    payload = line[5:]
+                    if payload.startswith(" "):
+                        payload = payload[1:]
                     if payload.strip() == "[DONE]":
                         break
                     yield payload
@@ -396,6 +399,9 @@ class Chat:
         if tools is not None:
             body["tools"] = []
             for t in tools:
+                if isinstance(t, dict):
+                    body["tools"].append(dict(t))
+                    continue
                 fn = t.function
                 if not fn:
                     continue
@@ -420,6 +426,8 @@ class Chat:
         if tool_choice is not None:
             if isinstance(tool_choice, str):
                 body["tool_choice"] = tool_choice
+            elif isinstance(tool_choice, dict):
+                body["tool_choice"] = dict(tool_choice)
             else:
                 fn = tool_choice.function
                 fn_name = fn.name if not isinstance(fn, dict) else fn.get("name", "")

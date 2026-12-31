@@ -52,6 +52,8 @@ class BlackBoxClient:
         self._user_email = user_email
         self._user_id = user_id
         self._web_session = web_session
+        self._timeout = timeout
+        self._proxy = proxy
 
         transport = None
         if proxy:
@@ -80,7 +82,7 @@ class BlackBoxClient:
         self.agents = Agents(self._http, api_key)
 
     def login(self, email: str, password: str) -> dict[str, Any]:
-        result = _login(email=email, password=password)
+        result = _login(email=email, password=password, timeout=self._timeout, proxy=self._proxy)
         self._web_session = result["session"]
         self._user_email = result.get("user_email")
         self._user_id = result.get("user_id")
@@ -133,9 +135,9 @@ class BlackBoxClient:
                     name=m.get("id", ""),
                     provider=m.get("provider"),
                     pricing=ModelPricing(
-                        input_cost_per_1k=pricing.get("input", 0),
-                        output_cost_per_1k=pricing.get("output", 0),
-                        context_length=m.get("context_length", 0),
+                        input_cost_per_1k=pricing.get("input") if isinstance(pricing.get("input"), (int, float)) and not isinstance(pricing.get("input"), bool) else 0,
+                        output_cost_per_1k=pricing.get("output") if isinstance(pricing.get("output"), (int, float)) and not isinstance(pricing.get("output"), bool) else 0,
+                        context_length=m.get("context_length") if isinstance(m.get("context_length"), int) and not isinstance(m.get("context_length"), bool) else 0,
                     ) if isinstance(pricing, dict) else None,
                     raw=m,
                 )
@@ -344,6 +346,8 @@ class BlackBoxClient:
             "validated": self._validated,
             "user_email": self._user_email,
             "user_id": self._user_id,
+            "timeout": self._timeout,
+            "proxy": self._proxy,
         }
         if self._cookie_header:
             kwargs["cookie_header"] = self._cookie_header

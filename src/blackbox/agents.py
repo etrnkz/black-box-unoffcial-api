@@ -110,7 +110,7 @@ class Agents:
     def list(self) -> list[AgentInfo]:
         resp = self._client.get(
             f"{self.BASE_URL}/agents",
-            headers=self._headers() if self._api_key else {},
+            headers=self._headers(json=False) if self._api_key else {},
         )
         resp.raise_for_status()
         data = resp.json()
@@ -126,7 +126,7 @@ class Agents:
         safe_id = quote(str(agent_id), safe="")
         resp = self._client.get(
             f"{self.BASE_URL}/agents/{safe_id}",
-            headers=self._headers() if self._api_key else {},
+            headers=self._headers(json=False) if self._api_key else {},
         )
         resp.raise_for_status()
         return self._parse_agent(resp.json())
@@ -135,10 +135,16 @@ class Agents:
         safe_id = quote(str(agent_id), safe="")
         resp = self._client.delete(
             f"{self.BASE_URL}/agents/{safe_id}",
-            headers=self._headers() if self._api_key else {},
+            headers=self._headers(json=False) if self._api_key else {},
         )
         resp.raise_for_status()
-        return resp.json() if resp.text else {}
+        if not resp.text:
+            return {}
+        try:
+            raw = resp.json()
+            return raw if isinstance(raw, dict) else {}
+        except ValueError:
+            return {}
 
     def execute(self, agent_id: str, prompt: str) -> AgentExecution:
         safe_id = quote(str(agent_id), safe="")
@@ -221,7 +227,7 @@ class Agents:
         safe_id = quote(str(task_id), safe="")
         resp = self._client.get(
             f"{self.CLOUD_URL}/api/tasks/{safe_id}",
-            headers=self._headers() if self._api_key else {},
+            headers=self._headers(json=False) if self._api_key else {},
         )
         resp.raise_for_status()
         return self._parse_task(resp.json())

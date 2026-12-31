@@ -108,7 +108,10 @@ def _get_user_info(session: Session, timeout: float = 30.0) -> dict:
         timeout=timeout,
     )
     if resp.status_code == 200:
-        raw = resp.json()
+        try:
+            raw = resp.json()
+        except Exception:
+            return {}
         data = raw if isinstance(raw, dict) else {}
         raw_user = data.get("user")
         user = raw_user if isinstance(raw_user, dict) else {}
